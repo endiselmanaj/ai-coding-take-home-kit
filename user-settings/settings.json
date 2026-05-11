@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+
+  "permissions": {
+    "defaultMode": "auto",
+    "allow": [
+      "WebSearch",
+      "WebFetch"
+    ],
+    "deny": [
+      "Bash(rm -rf /:*)",
+      "Bash(rm -fr /:*)",
+      "Bash(rm -r -f /:*)",
+      "Bash(rm -f -r /:*)",
+      "Bash(rm --recursive --force:*)",
+      "Bash(rm --force --recursive:*)",
+      "Bash(rm -rf ~:*)",
+      "Bash(rm -rf $HOME:*)",
+      "Bash(rm -rf /Users:*)",
+      "Bash(rm -rf /home:*)",
+      "Bash(rm -rf /etc:*)",
+      "Bash(rm -rf /usr:*)",
+      "Bash(rm -rf /var:*)",
+      "Bash(rm -rf /System:*)",
+      "Bash(rm -rf /Library:*)",
+      "Bash(rm -rf .git:*)",
+      "Bash(sudo rm:*)",
+      "Bash(sudo -s:*)",
+      "Bash(sudo su:*)",
+      "Bash(chmod 777 /:*)",
+      "Bash(chmod -R 777:*)",
+      "Bash(chmod 777 ~:*)",
+      "Bash(chmod 777 $HOME:*)",
+      "Bash(mkfs:*)",
+      "Bash(dd if=/dev/:*)",
+      "Bash(shutdown:*)",
+      "Bash(reboot:*)",
+      "Bash(kill -9 -1)",
+      "Bash(killall -9:*)"
+    ]
+  },
+
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/validate-bash.sh",
+            "statusMessage": "Validating command safety..."
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/notifications/notify.sh notification"
+          }
+        ]
+      }
+    ],
+    "InstructionsLoaded": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/log-instructions.sh"
+          }
+        ]
+      }
+    ]
+  },
+
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/.claude/statusline-command.sh"
+  },
+
+  "enabledPlugins": {
+    "superpowers@superpowers-marketplace": true
+  },
+
+  "extraKnownMarketplaces": {
+    "superpowers-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "obra/superpowers-marketplace"
+      }
+    }
+  }
+}

@@ -1,0 +1,223 @@
+# CI Quality Gates — Example (Azure Pipelines)
+#
+# This is an Azure Pipelines example. Adapt for GitHub Actions, GitLab CI, etc.
+#
+# It adds: build verification, unit + integration tests, coverage gating,
+# Playwright smoke on PR, security scanning, and an AI advisory review.
+#
+# Replace [your-frontend-path] and [your-e2e-path] with your project paths.
+# Adjust agent pool and tool versions to your environment.
+
+trigger:
+  - main
+
+pr:
+  - main
+
+variables:
+  buildConfiguration: 'Release'
+  dotnetVersion: '8.0.x'
+  nodeVersion: '20.x'
+  coverageThreshold: 70    # line coverage floor; not a target
+  branchCoverageThreshold: 60
+
+stages:
+
+  # =============================================================
+  # Stage 1: Build and verify
+  # =============================================================
+  - stage: Build
+    displayName: 'Build & verify'
+    jobs:
+      - job: build
+        displayName: 'Build solution'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - task: UseDotNet@2
+            inputs:
+              version: $(dotnetVersion)
+
+          - script: dotnet restore
+            displayName: 'dotnet restore'
+
+          - script: dotnet build --configuration $(buildConfiguration) --no-restore -warnaserror
+            displayName: 'dotnet build (warnings as errors)'
+
+          - script: dotnet format --verify-no-changes --severity warn
+            displayName: 'dotnet format check'
+
+  # =============================================================
+  # Stage 2: Backend tests with coverage gate
+  # =============================================================
+  - stage: BackendTests
+    displayName: 'Backend tests'
+    dependsOn: Build
+    jobs:
+      - job: unitTests
+        displayName: 'Unit tests'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - script: |
+              dotnet test \
+                --configuration $(buildConfiguration) \
+                --filter "Category!=Integration" \
+                --collect:"XPlat Code Coverage" \
+                --logger trx \
+                --results-directory $(Agent.TempDirectory)/test-results
+            displayName: 'Run unit tests'
+
+          - task: PublishTestResults@2
+            inputs:
+              testResultsFormat: 'VSTest'
+              testResultsFiles: '$(Agent.TempDirectory)/test-results/*.trx'
+
+          - script: |
+              dotnet tool install -g dotnet-reportgenerator-globaltool || true
+              reportgenerator \
+                -reports:$(Agent.TempDirectory)/test-results/**/coverage.cobertura.xml \
+                -targetdir:$(Agent.TempDirectory)/coverage-report \
+                -reporttypes:'HtmlInline_AzurePipelines;Cobertura;TextSummary'
+              cat $(Agent.TempDirectory)/coverage-report/Summary.txt
+            displayName: 'Generate coverage report'
+
+          - task: PublishCodeCoverageResults@2
+            inputs:
+              summaryFileLocation: '$(Agent.TempDirectory)/coverage-report/Cobertura.xml'
+
+          - script: |
+              # Coverage floor check, fails build if below threshold
+              line=$(grep "Line coverage:" $(Agent.TempDirectory)/coverage-report/Summary.txt | grep -oE '[0-9]+\.[0-9]+' | head -1)
+              branch=$(grep "Branch coverage:" $(Agent.TempDirectory)/coverage-report/Summary.txt | grep -oE '[0-9]+\.[0-9]+' | head -1)
+              echo "Line coverage:   ${line}% (floor $(coverageThreshold)%)"
+              echo "Branch coverage: ${branch}% (floor $(branchCoverageThreshold)%)"
+              awk "BEGIN { exit !(${line} >= $(coverageThreshold) && ${branch} >= $(branchCoverageThreshold)) }"
+            displayName: 'Coverage floor (line >= 70%, branch >= 60%)'
+
+      - job: integrationTests
+        displayName: 'Integration tests (Testcontainers)'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - script: docker info
+            displayName: 'Docker available (required for Testcontainers)'
+
+          - script: |
+              dotnet test \
+                --configuration $(buildConfiguration) \
+                --filter "Category=Integration" \
+                --logger trx \
+                --results-directory $(Agent.TempDirectory)/integration-results
+            displayName: 'Run integration tests'
+            env:
+              TESTCONTAINERS_RYUK_DISABLED: 'false'
+
+          - task: PublishTestResults@2
+            inputs:
+              testResultsFormat: 'VSTest'
+              testResultsFiles: '$(Agent.TempDirectory)/integration-results/*.trx'
+
+  # =============================================================
+  # Stage 3: Frontend tests + Playwright smoke
+  # =============================================================
+  - stage: FrontendTests
+    displayName: 'Frontend tests'
+    dependsOn: Build
+    jobs:
+      - job: frontendAndPlaywright
+        displayName: 'Frontend tests + Playwright smoke'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - task: UseNode@1
+            inputs:
+              version: $(nodeVersion)
+
+          - script: |
+              cd [your-frontend-path]
+              npm ci
+            displayName: 'npm ci'
+
+          - script: |
+              cd [your-frontend-path]
+              npm run lint
+            displayName: 'Lint frontend'
+
+          - script: |
+              cd [your-frontend-path]
+              npm test -- --run
+            displayName: 'Unit tests'
+
+          - script: |
+              cd [your-e2e-path]
+              npx playwright install --with-deps
+              npx playwright test --grep @smoke
+            displayName: 'Playwright smoke tests (PR)'
+            condition: eq(variables['Build.Reason'], 'PullRequest')
+
+          - script: |
+              cd [your-e2e-path]
+              npx playwright install --with-deps
+              npx playwright test
+            displayName: 'Playwright full suite (main)'
+            condition: eq(variables['Build.SourceBranchName'], 'main')
+
+  # =============================================================
+  # Stage 4: Security scan
+  # =============================================================
+  - stage: SecurityScan
+    displayName: 'Security scan'
+    dependsOn: Build
+    jobs:
+      - job: scan
+        displayName: 'Dependency + secret scan'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - script: dotnet list package --vulnerable --include-transitive
+            displayName: 'Check for vulnerable NuGet packages'
+
+          - script: |
+              cd [your-frontend-path]
+              npm audit --audit-level=high
+            displayName: 'npm audit (high+)'
+            continueOnError: true
+
+          - script: |
+              pip install detect-secrets
+              detect-secrets scan --baseline .secrets.baseline
+            displayName: 'Secret scan'
+
+  # =============================================================
+  # Stage 5: AI advisory review (non-blocking)
+  # =============================================================
+  - stage: AiReview
+    displayName: 'AI reviewer (advisory)'
+    dependsOn: Build
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    jobs:
+      - job: aiReview
+        displayName: 'Claude Code reviewer'
+        pool:
+          vmImage: 'ubuntu-latest'
+        continueOnError: true   # advisory only, never blocks
+        steps:
+          - script: |
+              npm install -g @anthropic/claude-code
+            displayName: 'Install Claude Code'
+
+          - script: |
+              git fetch origin main
+              git diff origin/main...HEAD > /tmp/pr.diff
+              claude --agent reviewer \
+                --input "Review the diff at /tmp/pr.diff against our standards in CLAUDE.md and .claude/skills/. Output the review markdown only."  \
+                > /tmp/review.md
+            displayName: 'Run reviewer sub-agent'
+            env:
+              ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              pathToPublish: '/tmp/review.md'
+              artifactName: 'ai-review'

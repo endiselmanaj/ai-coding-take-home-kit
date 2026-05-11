@@ -1,0 +1,80 @@
+name: Claude PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "*.lock"
+      - "package-lock.json"
+      - "yarn.lock"
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          use_sticky_comment: true
+          classify_inline_comments: true
+          track_progress: true
+          claude_args: |
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read,Glob,Grep"
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this PR for bugs, security issues, and improvements.
+            Read the project's CLAUDE.md and .claude/rules/ for project-specific conventions.
+
+            ## Review priorities (in order)
+
+            1. **CRITICAL**: Security vulnerabilities (injection, auth bypass, data exposure), data loss risks
+            2. **HIGH**: Logic bugs, race conditions, unhandled error paths, silent error swallowing
+            3. **MEDIUM**: Performance issues (N+1 queries, unnecessary allocations), missing input validation
+            4. **LOW**: Minor improvements worth considering (max 3 nits, summarize don't inline)
+
+            ## Instructions
+
+            1. Read the full PR diff with `gh pr diff ${{ github.event.pull_request.number }}`
+            2. For each changed file, read the full file for surrounding context
+            3. Post inline comments using `mcp__github_inline_comment__create_inline_comment` with `confirmed: true` for CRITICAL and HIGH issues only
+            4. Post a summary comment at the end using `gh pr comment`
+
+            ## Summary comment format
+
+            ### Review Summary
+            | Severity | Count |
+            |----------|-------|
+            | CRITICAL | N |
+            | HIGH | N |
+            | MEDIUM | N |
+
+            [One paragraph overall assessment]
+
+            ### Findings
+            [List each finding with severity, file:line, and suggested fix]
+
+            ## Rules
+
+            - Do NOT comment on formatting, import ordering, or style that linters catch
+            - Do NOT comment just to say "looks good" -- only flag real issues
+            - Every inline comment must include: **[SEVERITY]** tag, what's wrong, and a concrete fix
+            - If the PR is clean, post a short approving summary -- do not manufacture issues
+            - Cite file:line for every claim. Do not infer behavior from naming alone
